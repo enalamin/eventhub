@@ -10,6 +10,12 @@
 @endphp
 
 @section('content')
+    @if (request()->query('checkout') === 'cancelled')
+        <x-alert variant="info" class="mb-5">
+            Your payment was cancelled. Nothing has been charged and your booking is still waiting for payment.
+        </x-alert>
+    @endif
+
     <a href="{{ route('events.index') }}" class="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-slate-900">
         <x-icon name="arrow-left" class="w-4 h-4" /> All events
     </a>

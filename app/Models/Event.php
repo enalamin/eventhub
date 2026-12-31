@@ -131,6 +131,40 @@ class Event extends Model
         $query->whereHas('occurrences', fn (Builder $q) => $q->whereDate('date', '>=', today()));
     }
 
+    /**
+     * Add the date and session counts shown on a catalogue card.
+     *
+     * Both counts only cover the dates that are still to come, so a card never
+     * advertises a session that has already happened.
+     *
+     * @param  Builder<Event>  $query
+     */
+    public function scopeWithUpcomingCounts(Builder $query): void
+    {
+        $upcoming = fn (Builder $q) => $q->whereDate('date', '>=', today());
+
+        $query->withCount([
+            'occurrences' => $upcoming,
+            'sessions' => fn (Builder $q) => $q->whereHas('occurrence', $upcoming),
+        ]);
+    }
+
+    /**
+     * Order events by the date they next happen, soonest first.
+     *
+     * The start date of a recurring event is in the past once its first date
+     * has passed, so the next occurrence is what decides the order.
+     *
+     * @param  Builder<Event>  $query
+     */
+    public function scopeOrderedByNextDate(Builder $query): void
+    {
+        $query->withMin(
+            ['occurrences' => fn (Builder $q) => $q->whereDate('date', '>=', today())],
+            'date',
+        )->orderBy('occurrences_min_date')->orderBy('start_date');
+    }
+
     /* ---------------------------------------------------------------------
      | Helpers
      | ------------------------------------------------------------------ */

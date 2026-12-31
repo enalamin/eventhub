@@ -74,7 +74,7 @@
                 </div>
             </section>
 
-            @if ($booking->status->value === 'pending')
+            @if ($booking->isPending())
                 <x-alert variant="warning">
                     <p class="font-semibold">Payment has not completed yet.</p>
                     <p class="mt-1 text-sm">
@@ -111,7 +111,24 @@
                 </div>
             </section>
 
-            @if ($booking->status->value === 'pending')
+            @if ($booking->isPending())
+                <section class="card">
+                    <div class="card-header">
+                        <h2 class="card-title">Payment</h2>
+                    </div>
+                    <div class="card-body">
+                        <p class="text-sm text-muted">
+                            Your place is held for this booking. Complete the payment to confirm your ticket.
+                        </p>
+                        <form method="POST" action="{{ route('customer.bookings.pay', $booking) }}" class="mt-3">
+                            @csrf
+                            <button type="submit" class="btn btn-primary btn-sm w-full">Pay now</button>
+                        </form>
+                    </div>
+                </section>
+            @endif
+
+            @if ($booking->isPending())
                 <section class="card">
                     <div class="card-header">
                         <h2 class="card-title">Cancel</h2>

@@ -63,6 +63,16 @@ class AppServiceProvider extends ServiceProvider
             });
         });
 
+        // 20 booking attempts per minute per customer, so a double click
+        // cannot flood the payment provider with checkout sessions.
+        RateLimiter::for('booking', function (Request $request) {
+            $key = 'booking|'.($request->user()?->id ?? $request->ip());
+
+            return Limit::perMinute(20)->by($key)->response(function () {
+                return back()->with('error', 'Too many booking attempts. Please wait a moment and try again.');
+            });
+        });
+
         // Sidebar counters, scoped to whatever the signed in user may see.
         View::composer('layouts.app', function (ViewContract $view) {
             $user = request()->user();

@@ -29,9 +29,12 @@
                     </p>
 
                     <div class="mt-9 flex flex-wrap items-center gap-3">
-                        <a href="{{ route('register') }}" class="btn btn-lg bg-white !text-brand-800 hover:!bg-brand-50 shadow-lg shadow-brand-950/40">
-                            Create a customer account
+                        <a href="{{ route('events.index') }}" class="btn btn-lg bg-white !text-brand-800 hover:!bg-brand-50 shadow-lg shadow-brand-950/40">
+                            Browse events
                             <x-icon name="arrow-right" class="w-4 h-4" />
+                        </a>
+                        <a href="{{ route('register') }}" class="btn btn-lg border-white/20 bg-white/10 !text-white backdrop-blur hover:bg-white/20">
+                            Create a customer account
                         </a>
                         <a href="{{ route('login') }}" class="btn btn-lg border-white/20 bg-white/10 !text-white backdrop-blur hover:bg-white/20">
                             Sign in
@@ -86,6 +89,39 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </section>
+
+    {{-- Upcoming events --}}
+    <section class="border-y border-line bg-white">
+        <div class="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:px-8">
+            <div class="mx-auto max-w-2xl text-center">
+                <p class="text-xs font-semibold uppercase tracking-[0.2em] text-brand-600">What's on</p>
+                <h2 class="mt-3 text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">Upcoming events</h2>
+                <p class="mt-4 text-[0.9375rem] leading-relaxed text-muted">
+                    Published events from every organisation on EventHub. Browse the dates, pick a session and book your place.
+                </p>
+            </div>
+
+            @if ($events->isNotEmpty())
+                <div class="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                    @foreach ($events as $event)
+                        @include('events._card', ['event' => $event])
+                    @endforeach
+                </div>
+
+                <div class="mt-10 text-center">
+                    <a href="{{ route('events.index') }}" class="btn btn-lg btn-primary">
+                        Browse all events <x-icon name="arrow-right" class="w-4 h-4" />
+                    </a>
+                </div>
+            @else
+                <div class="card mt-12">
+                    <x-empty-state icon="calendar"
+                        title="No published events yet"
+                        description="As soon as an organiser publishes an event it will appear here. Check back soon." />
+                </div>
+            @endif
         </div>
     </section>
 

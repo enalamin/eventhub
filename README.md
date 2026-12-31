@@ -17,7 +17,7 @@ The UI is built with Blade, Tailwind CSS v4 and a small amount of vanilla JavaSc
 | **Organiser** | Read-only overview of the customers belonging to their organisation, with search, status filter, sorting, pagination, a customer detail page and the ability to suspend/reactivate a customer. Every query is anchored on `organisation_id`, so customers of other organisations are invisible (direct URL access returns 404). |
 | **Events** | Organisers and admins create events for **their own organisation**. An event is either **one-off** or **recurring** (weekly / biweekly, monthly, or a custom interval of N days). Each date of an event carries its own **time slots (sessions)** with a title, start/end time, price and capacity. Events can be published, unpublished, cancelled or completed, and have an optional booking window and a maximum tickets per order. |
 | **Schedule** | A recurring rule is materialised into concrete dates. The session template is copied onto every date. Dates can also be added by hand, and dates or sessions that already carry bookings are never removed by a schedule change. |
-| **Catalogue** | Every **published, upcoming** event of **every** organisation is browsable without an account at `/events`, with search, organisation and date filters. |
+| **Catalogue** | Every **published, upcoming** event of **every** organisation is browsable without an account at `/events`, with search, organisation and date filters. The landing page at `/` previews the next six events and links into the catalogue. |
 | **Booking & payment** | Customers book the **whole event**, a **single date** or a **single session**. Capacity, session capacity and the maximum per order are enforced. Bookings are held as `pending` and confirmed by a **Stripe Checkout** webhook (without Stripe keys they are confirmed immediately). Every booking has a human-readable reference and a printable ticket. |
 | **Customer** | A personal dashboard showing their organisation and account details, plus profile and password management, a list of their bookings and a cancel action on unpaid bookings. |
 | **Profile & security** | Every signed-in user can update their name, email, phone and password. |
@@ -146,6 +146,20 @@ Because Stripe cannot hold a session, the webhook path is exempt from CSRF verif
 
 If `STRIPE_SECRET_KEY` is left empty the application falls back to a `NullGateway`, which confirms bookings straight away. That keeps the whole booking flow usable (and testable) without a Stripe account.
 
+#### How the payment flow protects the customer and the organiser
+
+| Situation | What happens |
+| --- | --- |
+| The event is free (`price_cents = 0`) | Stripe is skipped entirely and the booking is confirmed immediately — a zero-amount Checkout session would be rejected by Stripe |
+| Stripe cannot be reached | The gateway throws `PaymentFailedException`; the customer sees an error and the booking stays `pending`. A provider failure never grants a free ticket |
+| The customer books twice | An identical `pending` booking is reused instead of creating a second one, the checkout request carries an idempotency key derived from the booking reference, and the route is throttled to 20 attempts per minute per customer |
+| The event price changes after booking | The amount charged comes from `booking->amount_cents`, not from the current event price, so the customer always pays what was agreed |
+| The customer returns from the checkout | The booking is confirmed straight away by asking Stripe directly, so the ticket is not waiting on the webhook |
+| The customer cancels | The Stripe Checkout session is expired, so the customer cannot pay for a booking that no longer exists |
+| The webhook arrives | The signature is verified, then the session must be `paid`, belong to the booking, and have charged exactly `booking->amount_cents` before the booking is confirmed |
+| A delayed payment method settles late | `checkout.session.async_payment_succeeded` confirms the booking and `checkout.session.async_payment_failed` cancels it |
+| The booking is still unpaid | The ticket page shows a **Pay now** button that sends the customer back to the checkout |
+
 ---
 
 ## Seeded accounts
@@ -198,7 +212,7 @@ Run it on its own with `php artisan db:seed --class=DemoEventSeeder`. It is idem
 
 | Method | URI | Name | Access |
 | --- | --- | --- | --- |
-| GET | `/` | `home` | Public landing page |
+| GET | `/` | `home` | Public landing page with the next upcoming events |
 | GET | `/login` | `login` | Guest |
 | POST | `/login` | `login.store` | Guest, throttled |
 | GET | `/signup` | `register` | Guest |
@@ -246,6 +260,7 @@ Run it on its own with `php artisan db:seed --class=DemoEventSeeder`. It is idem
 | GET | `/account/dashboard` | `customer.dashboard` | Customer |
 | GET | `/account/bookings` | `customer.bookings.index` | Customer |
 | GET | `/account/bookings/{booking}` | `customer.bookings.show` | Customer — own bookings only |
+| POST | `/account/bookings/{booking}/pay` | `customer.bookings.pay` | Customer — own bookings only |
 | DELETE | `/account/bookings/{booking}` | `customer.bookings.destroy` | Customer — own bookings only |
 | POST | `/webhooks/stripe` | `webhooks.stripe` | Public — Stripe, signature verified |
 
@@ -294,6 +309,7 @@ app/
     Customer/DashboardController.php
     Customer/EventController.php      Public catalogue + event page
     Customer/BookingController.php    Book / list / cancel bookings
+    HomeController.php                 Landing page with the next upcoming events
     Webhook/StripeWebhookController.php  Confirms or cancels bookings
     ProfileController.php
   Http/Controllers/Concerns/ManagesEvents.php  Shared organiser + admin event CRUD
@@ -309,6 +325,7 @@ app/
   Services/EventScheduleService.php   Rule → concrete dates + sessions
   Services/BookingService.php         Capacity rules, booking lifecycle
   Services/Payments/PaymentGateway.php  Payment abstraction
+  Services/Payments/PaymentFailedException.php  Thrown when the provider cannot be reached
   Services/Payments/StripeGateway.php    Stripe Checkout + webhook signature
   Services/Payments/NullGateway.php      Confirms bookings without a gateway
 bootstrap/app.php                     Middleware alias, guest/user redirects
@@ -325,7 +342,7 @@ resources/
   css/app.css                         Tailwind v4 theme + component classes
   js/app.js                           Sidebar, dropdowns, password reveal, toasts, pickers
   views/
-    welcome.blade.php                 Landing page
+    welcome.blade.php                 Landing page with the next upcoming events
     auth/                             login, register
     admin/dashboard.blade.php
     admin/staff/                      index, create, edit, show, _form
@@ -334,7 +351,8 @@ resources/
     customer/dashboard.blade.php
     customer/events/                  index (catalogue), show (event page)
     customer/bookings/                index, show (ticket)
-    events/                           index, create, edit, show, _form (shared by both portals)
+    events/                           index, create, edit, show, _form (shared by both portals),
+                                       _card (catalogue card, shared by the landing page)
     profile/edit.blade.php
     components/                       icon, avatar, badge, alert, stat-card, empty-state, ...
     layouts/                          app, auth, guest, public
@@ -365,10 +383,11 @@ The feature suite covers:
 - `SuperAdminSeederTest` — the super admin is seeded idempotently and cannot be created through staff forms.
 - `EventManagementTest` — organisation scoping of the event list, one-off / weekly / biweekly / monthly / custom recurrence materialisation, recurrence validation, session validation, publish toggling, manual dates, and protection of dates that already carry bookings.
 - `CustomerBookingTest` — catalogue visibility, booking a whole event / a single date / a single session, capacity and `max_per_order` enforcement, booking ownership, cancellation, and the role guards around the booking action.
-- `StripeCheckoutTest` — the checkout session sent to Stripe (quantity, unit amount, currency, metadata) and the immediate-confirmation fallback when Stripe is not configured.
-- `StripeWebhookTest` — signature verification (missing, wrong, valid), confirming a completed checkout, cancelling an expired checkout, looking the booking up by id or reference, and the CSRF exemption that lets Stripe reach the endpoint without a session.
+- `PublicCatalogueTest` — the landing page previews published, upcoming events (and hides drafts and past events), the six-event preview limit, the catalogue's date/session counts, and the ordering by next date.
+- `StripeCheckoutTest` — the checkout session sent to Stripe (quantity, unit amount, currency, metadata, idempotency key), free bookings skipping Stripe, provider failures surfacing an error instead of a free ticket, duplicate bookings being reused, paying again from the ticket page, and the immediate-confirmation fallback when Stripe is not configured.
+- `StripeWebhookTest` — signature verification (missing, wrong, valid), confirming a completed checkout, rejecting unpaid sessions / wrong amounts / sessions belonging to another booking, delayed payment methods, cancelling an expired checkout, looking the booking up by id or reference, and the CSRF exemption that lets Stripe reach the endpoint without a session.
 
-Current result: **101 tests, 329 assertions, all passing.**
+Current result: **123 tests, 385 assertions, all passing.**
 
 ## Code style
 

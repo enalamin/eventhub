@@ -25,7 +25,12 @@ class EventController extends Controller
         $events = Event::query()
             ->published()
             ->with('organisation:id,name,slug')
-            ->withCount('occurrences')
+            ->with([
+                'occurrences' => fn ($query) => $query
+                    ->whereDate('date', '>=', today())
+                    ->orderBy('date'),
+            ])
+            ->withUpcomingCounts()
             ->when($request->filled('search'), function (Builder $query) use ($request) {
                 $term = '%'.mb_strtolower(trim($request->string('search'))).'%';
 
@@ -46,7 +51,7 @@ class EventController extends Controller
                 });
             })
             ->whereHas('occurrences', fn (Builder $query) => $query->whereDate('date', '>=', today()))
-            ->orderBy('start_date')
+            ->orderedByNextDate()
             ->paginate(9)
             ->withQueryString();
 

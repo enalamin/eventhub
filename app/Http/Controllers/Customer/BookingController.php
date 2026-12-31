@@ -8,6 +8,7 @@ use App\Models\Event;
 use App\Models\EventOccurrence;
 use App\Models\EventSession;
 use App\Services\BookingService;
+use App\Services\Payments\PaymentFailedException;
 use App\Services\Payments\PaymentGateway;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -47,6 +48,13 @@ class BookingController extends Controller
 
         $booking->load(['event.organisation:id,name,slug', 'occurrence:id,date', 'session:id,title,starts_at,ends_at']);
 
+        // The customer has just come back from the payment provider. Stripe
+        // may not have delivered the webhook yet, so the provider is asked
+        // directly whether the money has been taken.
+        if ($request->query('checkout') === 'success' && $booking->isPending()) {
+            $booking = $this->payments->confirmFromProvider($booking);
+        }
+
         return view('customer.bookings.show', [
             'booking' => $booking,
         ]);
@@ -76,17 +84,60 @@ class BookingController extends Controller
             (int) ($data['quantity'] ?? 1),
         );
 
-        $checkoutUrl = $this->payments->createCheckoutSession(
-            $booking,
-            route('customer.bookings.show', $booking).'?checkout=success',
-            route('events.show', $event).'?checkout=cancelled',
-        );
+        try {
+            $checkoutUrl = $this->payments->checkoutUrl(
+                $booking,
+                route('customer.bookings.show', $booking).'?checkout=success',
+                route('events.show', $event).'?checkout=cancelled',
+            );
+        } catch (PaymentFailedException $exception) {
+            return redirect()
+                ->route('customer.bookings.show', $booking)
+                ->with('error', $exception->getMessage());
+        }
 
         if ($checkoutUrl) {
             return redirect()->away($checkoutUrl);
         }
 
-        // No payment gateway is configured, so the booking is confirmed here.
+        // There is nothing to pay for: the event is free, or no payment
+        // gateway is configured, so the booking is confirmed here.
+        $this->payments->markPaid($booking);
+
+        return redirect()
+            ->route('customer.bookings.show', $booking)
+            ->with('status', 'Your booking is confirmed. Reference '.$booking->reference.'.');
+    }
+
+    /**
+     * Send the customer back to payment for a booking that was not completed.
+     */
+    public function pay(Request $request, Booking $booking): RedirectResponse
+    {
+        $this->authorizeBooking($request, $booking);
+
+        if (! $booking->isPending()) {
+            return redirect()
+                ->route('customer.bookings.show', $booking)
+                ->with('error', 'This booking is not waiting for payment.');
+        }
+
+        try {
+            $checkoutUrl = $this->payments->checkoutUrl(
+                $booking,
+                route('customer.bookings.show', $booking).'?checkout=success',
+                route('customer.bookings.show', $booking).'?checkout=cancelled',
+            );
+        } catch (PaymentFailedException $exception) {
+            return redirect()
+                ->route('customer.bookings.show', $booking)
+                ->with('error', $exception->getMessage());
+        }
+
+        if ($checkoutUrl) {
+            return redirect()->away($checkoutUrl);
+        }
+
         $this->payments->markPaid($booking);
 
         return redirect()
@@ -101,9 +152,13 @@ class BookingController extends Controller
     {
         $this->authorizeBooking($request, $booking);
 
-        if ($booking->status->value === 'confirmed') {
+        if ($booking->isConfirmed()) {
             return back()->with('error', 'This booking has already been paid for. Please contact the organiser to cancel it.');
         }
+
+        // The checkout session is closed so the customer cannot pay for a
+        // booking that no longer exists.
+        $this->payments->expire($booking);
 
         $this->bookings->cancel($booking);
 

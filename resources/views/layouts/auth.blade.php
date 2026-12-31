@@ -59,9 +59,14 @@
                 <a href="{{ route('home') }}" class="lg:hidden">
                     <x-logo size="md" />
                 </a>
-                <a href="{{ route('home') }}" class="ml-auto inline-flex items-center gap-1.5 text-sm font-medium text-muted transition hover:text-slate-900">
-                    <x-icon name="arrow-left" class="w-4 h-4" /> Back to home
-                </a>
+                <div class="ml-auto flex items-center gap-4">
+                    <a href="{{ route('events.index') }}" class="inline-flex items-center gap-1.5 text-sm font-medium text-muted transition hover:text-slate-900">
+                        <x-icon name="calendar" class="w-4 h-4" /> Browse events
+                    </a>
+                    <a href="{{ route('home') }}" class="inline-flex items-center gap-1.5 text-sm font-medium text-muted transition hover:text-slate-900">
+                        <x-icon name="arrow-left" class="w-4 h-4" /> Back to home
+                    </a>
+                </div>
             </div>
 
             <div class="flex flex-1 items-center justify-center px-6 pb-12 pt-4 lg:px-10">

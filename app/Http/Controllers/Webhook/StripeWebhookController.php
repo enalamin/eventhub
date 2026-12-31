@@ -9,6 +9,7 @@ use App\Services\BookingService;
 use App\Services\Payments\StripeGateway;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use RuntimeException;
 
 /**
  * Receives Stripe webhooks.
@@ -44,6 +45,8 @@ class StripeWebhookController extends Controller
         match ($event->type) {
             'checkout.session.completed' => $this->completeCheckout($event->data->object),
             'checkout.session.expired' => $this->expireCheckout($event->data->object),
+            'checkout.session.async_payment_succeeded' => $this->completeCheckout($event->data->object),
+            'checkout.session.async_payment_failed' => $this->expireCheckout($event->data->object),
             default => null,
         };
 
@@ -57,7 +60,23 @@ class StripeWebhookController extends Controller
     {
         $booking = $this->bookingFor($session);
 
-        if (! $booking || $booking->status->value === 'confirmed') {
+        if (! $booking || $booking->isConfirmed()) {
+            return;
+        }
+
+        // Only a paid session may confirm a booking. A session that is still
+        // open, or that failed, must leave the booking alone.
+        if (! $this->sessionIsPaid($session)) {
+            return;
+        }
+
+        // The session must belong to this booking, and the amount taken must
+        // match what the customer agreed to pay.
+        if (! $this->sessionMatchesBooking($session, $booking)) {
+            report(new RuntimeException(
+                'Stripe checkout session does not match booking '.$booking->reference.'.'
+            ));
+
             return;
         }
 
@@ -73,7 +92,7 @@ class StripeWebhookController extends Controller
     {
         $booking = $this->bookingFor($session);
 
-        if (! $booking || $booking->status->value !== 'pending') {
+        if (! $booking || ! $booking->isPending()) {
             return;
         }
 
@@ -97,5 +116,37 @@ class StripeWebhookController extends Controller
         $reference = $session->metadata->booking_reference ?? null;
 
         return $reference ? Booking::query()->where('reference', $reference)->first() : null;
+    }
+
+    /**
+     * Whether the money for the session has been taken.
+     */
+    private function sessionIsPaid(object $session): bool
+    {
+        $status = $session->payment_status ?? null;
+
+        return $status === 'paid' || $status === 'no_payment_required';
+    }
+
+    /**
+     * Whether the session belongs to the booking and charged the right amount.
+     */
+    private function sessionMatchesBooking(object $session, Booking $booking): bool
+    {
+        $sessionId = $session->id ?? null;
+
+        if ($sessionId && $booking->stripe_checkout_session_id) {
+            if ($sessionId !== $booking->stripe_checkout_session_id) {
+                return false;
+            }
+        }
+
+        $amount = $session->amount_total ?? null;
+
+        if ($amount === null) {
+            return true;
+        }
+
+        return (int) $amount === $booking->amount_cents;
     }
 }

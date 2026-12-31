@@ -108,6 +108,8 @@ class StripeWebhookTest extends TestCase
             'object' => [
                 'id' => 'cs_test_123',
                 'payment_intent' => 'pi_test_123',
+                'payment_status' => 'paid',
+                'amount_total' => $booking->amount_cents,
                 'metadata' => [
                     'booking_id' => (string) $booking->id,
                     'booking_reference' => $booking->reference,
@@ -140,6 +142,8 @@ class StripeWebhookTest extends TestCase
             'type' => 'checkout.session.completed',
             'object' => [
                 'id' => 'cs_test_124',
+                'payment_status' => 'paid',
+                'amount_total' => $booking->amount_cents,
                 'metadata' => ['booking_reference' => $booking->reference],
             ],
         ]);
@@ -155,6 +159,155 @@ class StripeWebhookTest extends TestCase
         )->assertStatus(200);
 
         $this->assertSame('confirmed', $booking->fresh()->status->value);
+    }
+
+    /**
+     * A session that is still open has not been paid for, so the booking must
+     * stay pending even though the event says the checkout completed.
+     */
+    public function test_an_unpaid_session_does_not_confirm_the_booking(): void
+    {
+        $booking = $this->booking();
+
+        [$payload, $signature] = $this->signedPayload([
+            'type' => 'checkout.session.completed',
+            'object' => [
+                'id' => 'cs_test_unpaid',
+                'payment_status' => 'unpaid',
+                'amount_total' => $booking->amount_cents,
+                'metadata' => ['booking_id' => (string) $booking->id],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/webhooks/stripe',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => $signature],
+            $payload,
+        )->assertStatus(200);
+
+        $this->assertSame('pending', $booking->fresh()->status->value);
+    }
+
+    /**
+     * A session that took a different amount than the booking records must not
+     * confirm the booking.
+     */
+    public function test_a_session_that_charged_the_wrong_amount_is_ignored(): void
+    {
+        $booking = $this->booking();
+
+        [$payload, $signature] = $this->signedPayload([
+            'type' => 'checkout.session.completed',
+            'object' => [
+                'id' => 'cs_test_wrong_amount',
+                'payment_status' => 'paid',
+                'amount_total' => $booking->amount_cents + 1000,
+                'metadata' => ['booking_id' => (string) $booking->id],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/webhooks/stripe',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => $signature],
+            $payload,
+        )->assertStatus(200);
+
+        $this->assertSame('pending', $booking->fresh()->status->value);
+    }
+
+    /**
+     * A session belonging to another booking must not confirm this one.
+     */
+    public function test_a_session_for_another_booking_is_ignored(): void
+    {
+        $booking = $this->booking();
+        $booking->forceFill(['stripe_checkout_session_id' => 'cs_test_mine'])->save();
+
+        [$payload, $signature] = $this->signedPayload([
+            'type' => 'checkout.session.completed',
+            'object' => [
+                'id' => 'cs_test_someone_else',
+                'payment_status' => 'paid',
+                'amount_total' => $booking->amount_cents,
+                'metadata' => ['booking_id' => (string) $booking->id],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/webhooks/stripe',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => $signature],
+            $payload,
+        )->assertStatus(200);
+
+        $this->assertSame('pending', $booking->fresh()->status->value);
+    }
+
+    /**
+     * Some payment methods settle after the checkout completes.
+     */
+    public function test_a_delayed_payment_success_confirms_the_booking(): void
+    {
+        $booking = $this->booking();
+
+        [$payload, $signature] = $this->signedPayload([
+            'type' => 'checkout.session.async_payment_succeeded',
+            'object' => [
+                'id' => 'cs_test_async',
+                'payment_intent' => 'pi_test_async',
+                'payment_status' => 'paid',
+                'amount_total' => $booking->amount_cents,
+                'metadata' => ['booking_id' => (string) $booking->id],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/webhooks/stripe',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => $signature],
+            $payload,
+        )->assertStatus(200);
+
+        $this->assertSame('confirmed', $booking->fresh()->status->value);
+    }
+
+    public function test_a_failed_delayed_payment_cancels_the_booking(): void
+    {
+        $booking = $this->booking();
+
+        [$payload, $signature] = $this->signedPayload([
+            'type' => 'checkout.session.async_payment_failed',
+            'object' => [
+                'id' => 'cs_test_async_failed',
+                'metadata' => ['booking_id' => (string) $booking->id],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/webhooks/stripe',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => $signature],
+            $payload,
+        )->assertStatus(200);
+
+        $this->assertSame('cancelled', $booking->fresh()->status->value);
     }
 
     public function test_an_expired_checkout_cancels_the_booking(): void

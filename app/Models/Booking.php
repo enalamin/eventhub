@@ -92,6 +92,22 @@ class Booking extends Model
     }
 
     /**
+     * Whether the booking is still waiting for payment.
+     */
+    public function isPending(): bool
+    {
+        return $this->status === BookingStatus::Pending;
+    }
+
+    /**
+     * Whether the booking has been paid for.
+     */
+    public function isConfirmed(): bool
+    {
+        return $this->status === BookingStatus::Confirmed;
+    }
+
+    /**
      * A human readable description of what was booked.
      */
     public function description(): string

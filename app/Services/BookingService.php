@@ -126,6 +126,14 @@ class BookingService
 
         $unitPrice = $this->unitPriceFor($event, $occurrence, $session);
 
+        // A customer who clicks "Book" twice must not end up with two bookings
+        // and two charges, so an identical pending booking is reused.
+        $existing = $this->pendingBookingFor($customer, $event, $occurrence, $session, $quantity);
+
+        if ($existing) {
+            return $existing;
+        }
+
         return DB::transaction(fn () => Booking::query()->create([
             'user_id' => $customer->id,
             'event_id' => $event->id,
@@ -136,6 +144,26 @@ class BookingService
             'currency' => $event->currency,
             'status' => BookingStatus::Pending,
         ]));
+    }
+
+    /**
+     * An identical booking the customer already has waiting for payment.
+     */
+    private function pendingBookingFor(
+        User $customer,
+        Event $event,
+        ?EventOccurrence $occurrence,
+        ?EventSession $session,
+        int $quantity,
+    ): ?Booking {
+        return $customer->bookings()
+            ->where('event_id', $event->id)
+            ->where('event_occurrence_id', $occurrence?->id)
+            ->where('event_session_id', $session?->id)
+            ->where('quantity', $quantity)
+            ->where('status', BookingStatus::Pending->value)
+            ->latest()
+            ->first();
     }
 
     /**

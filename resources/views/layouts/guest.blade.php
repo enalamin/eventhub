@@ -18,6 +18,10 @@
             </a>
 
             <nav class="flex items-center gap-1.5 sm:gap-3">
+                <a href="{{ route('events.index') }}" class="btn btn-ghost {{ request()->routeIs('events.*') ? '!text-brand-700' : '' }}">
+                    <x-icon name="calendar" class="w-4 h-4" /> Events
+                </a>
+
                 @auth
                     <a href="{{ route(auth()->user()->role->homeRoute()) }}" class="btn btn-primary">Open dashboard</a>
                 @else

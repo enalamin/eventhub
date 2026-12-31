@@ -33,23 +33,28 @@ class StripeGateway implements PaymentGateway
     }
 
     /**
-     * Create a Stripe Checkout session for the booking.
+     * Create (or reuse) a Stripe Checkout session for the booking.
+     *
+     * @throws PaymentFailedException when Stripe cannot be reached
      */
-    public function createCheckoutSession(Booking $booking, string $successUrl, string $cancelUrl): ?string
+    public function checkoutUrl(Booking $booking, string $successUrl, string $cancelUrl): ?string
     {
         if (! $this->isConfigured()) {
             return null;
         }
 
-        $event = $booking->event;
+        // Free bookings have nothing to charge, so they skip Stripe entirely.
+        if ($booking->amount_cents <= 0) {
+            return null;
+        }
 
-        // Stripe multiplies the unit amount by the quantity, so the price of a
-        // single ticket is what belongs in the line item.
-        $unitAmount = $this->bookings->unitPriceFor(
-            $event,
-            $booking->occurrence,
-            $booking->session,
-        );
+        $existing = $this->openSessionFor($booking);
+
+        if ($existing?->url) {
+            return $existing->url;
+        }
+
+        $event = $booking->event;
 
         try {
             $session = $this->client->checkout->sessions->create([
@@ -65,7 +70,10 @@ class StripeGateway implements PaymentGateway
                         'quantity' => $booking->quantity,
                         'price_data' => [
                             'currency' => strtolower($booking->currency),
-                            'unit_amount' => $unitAmount,
+                            // The amount is taken from the booking rather than the
+                            // event so a price change after booking cannot alter
+                            // what the customer agreed to pay.
+                            'unit_amount' => intdiv($booking->amount_cents, $booking->quantity),
                             'product_data' => [
                                 'name' => $event?->title ?? 'Event ticket',
                                 'description' => $this->bookings->describe($booking),
@@ -75,11 +83,18 @@ class StripeGateway implements PaymentGateway
                 ],
                 'success_url' => $successUrl,
                 'cancel_url' => $cancelUrl,
+            ], [
+                // A repeated request for the same booking must not create a
+                // second charge, so the key is derived from the booking.
+                'idempotency_key' => 'booking-'.$booking->reference,
             ]);
         } catch (ApiErrorException $exception) {
             report($exception);
 
-            return null;
+            throw new PaymentFailedException(
+                'The payment provider could not be reached. Please try again.',
+                previous: $exception,
+            );
         }
 
         $booking->forceFill(['stripe_checkout_session_id' => $session->id])->save();
@@ -93,6 +108,53 @@ class StripeGateway implements PaymentGateway
     public function markPaid(Booking $booking, ?string $paymentIntentId = null): Booking
     {
         return $this->bookings->confirm($booking, $paymentIntentId);
+    }
+
+    /**
+     * Confirm the booking when Stripe already holds the money.
+     *
+     * The webhook is the source of truth, but it can arrive after the customer
+     * returns from the checkout. Looking the session up closes that gap.
+     */
+    public function confirmFromProvider(Booking $booking): Booking
+    {
+        $sessionId = $booking->stripe_checkout_session_id;
+
+        if (! filled($sessionId)) {
+            return $booking;
+        }
+
+        $session = $this->retrieveSession($sessionId);
+
+        if (! $session || ! $this->sessionIsPaid($session)) {
+            return $booking;
+        }
+
+        $paymentIntent = $session->payment_intent ?? null;
+
+        return $this->bookings->confirm(
+            $booking,
+            is_string($paymentIntent) ? $paymentIntent : null,
+        );
+    }
+
+    /**
+     * Close the checkout session of a booking that was cancelled.
+     */
+    public function expire(Booking $booking): void
+    {
+        $sessionId = $booking->stripe_checkout_session_id;
+
+        if (! filled($sessionId)) {
+            return;
+        }
+
+        try {
+            $this->client->checkout->sessions->expire($sessionId);
+        } catch (ApiErrorException $exception) {
+            // The session may already be closed, which is the desired outcome.
+            report($exception);
+        }
     }
 
     /**
@@ -145,5 +207,35 @@ class StripeGateway implements PaymentGateway
     public function lastWebhookEvent(): ?StripeEvent
     {
         return $this->lastWebhookEvent;
+    }
+
+    /**
+     * Whether a checkout session has been paid for.
+     */
+    public function sessionIsPaid(Session $session): bool
+    {
+        $status = $session->payment_status ?? null;
+
+        return $status === 'paid' || $status === 'no_payment_required';
+    }
+
+    /**
+     * The checkout session of a booking, when it is still open for payment.
+     */
+    private function openSessionFor(Booking $booking): ?Session
+    {
+        $sessionId = $booking->stripe_checkout_session_id;
+
+        if (! filled($sessionId)) {
+            return null;
+        }
+
+        $session = $this->retrieveSession($sessionId);
+
+        if (! $session) {
+            return null;
+        }
+
+        return ($session->status ?? null) === 'open' ? $session : null;
     }
 }

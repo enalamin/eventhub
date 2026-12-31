@@ -20,7 +20,7 @@ class NullGateway implements PaymentGateway
         return false;
     }
 
-    public function createCheckoutSession(Booking $booking, string $successUrl, string $cancelUrl): ?string
+    public function checkoutUrl(Booking $booking, string $successUrl, string $cancelUrl): ?string
     {
         return null;
     }
@@ -28,5 +28,15 @@ class NullGateway implements PaymentGateway
     public function markPaid(Booking $booking, ?string $paymentIntentId = null): Booking
     {
         return $this->bookings->confirm($booking, $paymentIntentId);
+    }
+
+    public function confirmFromProvider(Booking $booking): Booking
+    {
+        return $this->bookings->confirm($booking);
+    }
+
+    public function expire(Booking $booking): void
+    {
+        //
     }
 }
